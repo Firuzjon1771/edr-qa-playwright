@@ -1,0 +1,29 @@
+{
+  "name": "edr-qa-playwright",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Playwright + TypeScript test suite for an EDR product: agent API contracts, MITRE ATT&CK detections, tenant isolation, admin console E2E and a telemetry spike test.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "edr:start": "EDR_TEST_MODE=1 tsx mock-edr/server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "playwright test",
+    "test:pr": "playwright test --grep-invert @nightly",
+    "test:nightly": "playwright test",
+    "test:release": "playwright test --retries=0",
+    "test:api": "playwright test --project=api",
+    "test:console": "playwright test --project=console",
+    "report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "26.6.12",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
+  }
+}

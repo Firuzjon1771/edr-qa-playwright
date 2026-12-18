@@ -1,0 +1,64 @@
+name: QA
+
+# One job, three gates, picked by what triggered the run:
+#   pull request / push to main  -> PR gate: type check + every test except @nightly
+#   nightly schedule / by hand   -> the full suite, the spike test included
+#   a v* tag                     -> release gate: the full suite with no retries at all
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: qa-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ github.event_name == 'schedule' && 'Nightly' || startsWith(github.ref, 'refs/tags/v') && 'Release gate' || 'PR gate' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Pick the suite for this trigger
+        id: suite
+        run: |
+          case "${{ github.event_name }}:${{ github.ref }}" in
+            schedule:*|workflow_dispatch:*) echo "script=test:nightly" >> "$GITHUB_OUTPUT" ;;
+            push:refs/tags/v*)              echo "script=test:release" >> "$GITHUB_OUTPUT" ;;
+            *)                              echo "script=test:pr"      >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Run ${{ steps.suite.outputs.script }}
+        run: npm run ${{ steps.suite.outputs.script }}
+
+      - name: Keep the report, traces and videos
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-${{ github.run_id }}
+          path: |
+            playwright-report/
+            results/
+          retention-days: 14

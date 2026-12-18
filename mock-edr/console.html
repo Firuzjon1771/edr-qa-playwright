@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>EDR Console</title>
+    <style>
+      :root { --ink: #1d2733; --muted: #5f6b75; --line: #dde3e8; --accent: #2c3e4c; }
+      * { box-sizing: border-box; }
+      body { margin: 0; font: 14px/1.45 system-ui, sans-serif; color: var(--ink); background: #f5f7f9; }
+      main { max-width: 1100px; margin: 0 auto; padding: 24px 16px; }
+      .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 20px; }
+      form.card { max-width: 360px; margin: 10vh auto; display: grid; gap: 12px; }
+      label { display: grid; gap: 4px; font-weight: 600; }
+      input, select, button { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
+      button { background: var(--accent); color: #fff; border: 0; cursor: pointer; }
+      button.secondary { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+      button[aria-pressed='true'] { background: var(--accent); color: #fff; }
+      header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+      header h1 { font-size: 18px; margin: 0 auto 0 0; }
+      .toolbar { display: flex; gap: 12px; align-items: end; margin-bottom: 12px; }
+      table { width: 100%; border-collapse: collapse; background: #fff; }
+      caption { text-align: left; font-weight: 600; padding: 8px 0; }
+      th, td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+      td.command { font-family: ui-monospace, monospace; font-size: 12px; max-width: 360px; overflow-wrap: anywhere; }
+      .severity { font-weight: 600; text-transform: capitalize; }
+      .severity.critical { color: #b42318; } .severity.high { color: #c4320a; }
+      .severity.medium { color: #b54708; } .severity.low { color: var(--muted); }
+      .error { color: #b42318; margin: 0; }
+      .empty { color: var(--muted); }
+    </style>
+  </head>
+  <body>
+    <main id="app" aria-live="polite"></main>
+    <script type="module">
+      const app = document.getElementById('app');
+      const state = { token: sessionStorage.getItem('edr-token'), tenant: null, view: 'detections', severity: '' };
+
+      // Everything an agent sends is attacker-controlled: it is only ever rendered as text.
+      const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+      const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ESCAPES[char]);
+
+      const api = async (path, { method = 'GET', body } = {}) => {
+        const res = await fetch(path, {
+          method,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        const data = res.status === 204 ? null : await res.json();
+        if (res.status === 401 && state.token) {
+          signOut();
+          throw new Error('Your session expired. Sign in again.');
+        }
+        if (!res.ok) throw new Error(data?.error?.message ?? `HTTP ${res.status}`);
+        return data;
+      };
+
+      const signOut = () => {
+        sessionStorage.removeItem('edr-token');
+        Object.assign(state, { token: null, tenant: null });
+        renderLogin();
+      };
+
+      const renderLogin = (error = '') => {
+        app.innerHTML = `
+          <form class="card" id="login" aria-labelledby="login-title" novalidate>
+            <h1 id="login-title">EDR Console</h1>
+            <label>Email <input name="email" type="email" autocomplete="username" /></label>
+            <label>Password <input name="password" type="password" autocomplete="current-password" /></label>
+            ${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}
+            <button type="submit">Sign in</button>
+          </form>`;
+        document.getElementById('login').addEventListener('submit', async (event) => {
+          event.preventDefault();
+          const form = new FormData(event.target);
+          try {
+            const { token, tenant } = await api('/api/v1/auth/login', {
+              method: 'POST',
+              body: { email: form.get('email'), password: form.get('password') },
+            });
+            sessionStorage.setItem('edr-token', token);
+            Object.assign(state, { token, tenant, view: 'detections', severity: '' });
+            renderShell();
+          } catch (failure) {
+            renderLogin(failure.message);
+          }
+        });
+      };
+
+      const techniqueUrl = (technique) =>
+        `https://attack.mitre.org/techniques/${technique.replace('.', '/')}/`;
+
+      const detectionRow = (d) => `
+        <tr>
+          <td><time datetime="${esc(d.detectedAt)}">${esc(new Date(d.detectedAt).toLocaleString())}</time></td>
+          <td>${esc(d.hostname)}</td>
+          <td>${esc(d.ruleName)}</td>
+          <td><a href="${esc(techniqueUrl(d.technique))}" target="_blank" rel="noopener">${esc(d.technique)}</a></td>
+          <td><span class="severity ${esc(d.severity)}">${esc(d.severity)}</span></td>
+          <td class="command">${esc(d.commandLine ?? '')}</td>
+        </tr>`;
+
+      const renderDetections = async (view) => {
+        const query = state.severity ? `?severity=${encodeURIComponent(state.severity)}` : '';
+        const { items } = await api(`/api/v1/detections${query}`);
+        const options = ['', 'critical', 'high', 'medium', 'low']
+          .map((s) => `<option value="${s}" ${s === state.severity ? 'selected' : ''}>${s || 'All'}</option>`)
+          .join('');
+        view.innerHTML = `
+          <div class="toolbar">
+            <label>Severity <select id="severity">${options}</select></label>
+            <button type="button" class="secondary" id="refresh">Refresh</button>
+          </div>
+          ${
+            items.length
+              ? `<table><caption>Detections</caption>
+                  <thead><tr><th>Time</th><th>Host</th><th>Detection</th><th>Technique</th><th>Severity</th><th>Command line</th></tr></thead>
+                  <tbody>${items.map(detectionRow).join('')}</tbody></table>`
+              : '<p class="empty">No detections</p>'
+          }`;
+        view.querySelector('#severity').addEventListener('change', (event) => {
+          state.severity = event.target.value;
+          renderView();
+        });
+        view.querySelector('#refresh').addEventListener('click', renderView);
+      };
+
+      const renderRules = async (view) => {
+        const { items } = await api('/api/v1/rules');
+        view.innerHTML = `
+          <table><caption>Detection rules</caption>
+            <thead><tr><th>Rule</th><th>Technique</th><th>Severity</th><th>Enabled</th></tr></thead>
+            <tbody>${items
+              .map(
+                (rule) => `
+                <tr>
+                  <td>${esc(rule.name)}</td>
+                  <td>${esc(rule.technique)}</td>
+                  <td><span class="severity ${esc(rule.severity)}">${esc(rule.severity)}</span></td>
+                  <td><input type="checkbox" data-rule="${esc(rule.id)}" aria-label="Enabled: ${esc(rule.name)}" ${rule.enabled ? 'checked' : ''} /></td>
+                </tr>`,
+              )
+              .join('')}</tbody></table>`;
+        view.querySelectorAll('input[data-rule]').forEach((box) =>
+          box.addEventListener('change', async () => {
+            box.disabled = true;
+            try {
+              await api(`/api/v1/rules/${encodeURIComponent(box.dataset.rule)}`, {
+                method: 'PATCH',
+                body: { enabled: box.checked },
+              });
+            } finally {
+              box.disabled = false;
+            }
+          }),
+        );
+      };
+
+      const renderView = async () => {
+        const view = document.getElementById('view');
+        document.querySelectorAll('nav button').forEach((tab) =>
+          tab.setAttribute('aria-pressed', String(tab.dataset.view === state.view)),
+        );
+        try {
+          await (state.view === 'rules' ? renderRules(view) : renderDetections(view));
+        } catch (failure) {
+          view.innerHTML = `<p class="error" role="alert">${esc(failure.message)}</p>`;
+        }
+      };
+
+      const renderShell = async () => {
+        if (!state.tenant) state.tenant = (await api('/api/v1/me')).tenant;
+        app.innerHTML = `
+          <header>
+            <h1>EDR Console · <span data-testid="tenant-name">${esc(state.tenant.name)}</span></h1>
+            <nav>
+              <button type="button" class="secondary" data-view="detections">Detections</button>
+              <button type="button" class="secondary" data-view="rules">Rules</button>
+            </nav>
+            <button type="button" class="secondary" id="sign-out">Sign out</button>
+          </header>
+          <section id="view" class="card"></section>`;
+        document.querySelectorAll('nav button').forEach((tab) =>
+          tab.addEventListener('click', () => {
+            state.view = tab.dataset.view;
+            renderView();
+          }),
+        );
+        document.getElementById('sign-out').addEventListener('click', signOut);
+        await renderView();
+      };
+
+      state.token ? renderShell().catch(() => signOut()) : renderLogin();
+    </script>
+  </body>
+</html>
